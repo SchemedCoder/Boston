@@ -1,0 +1,31 @@
+services:
+  validator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: boston-validator
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      REQUIRE_API_KEY: ${REQUIRE_API_KEY:-true}
+      VALIDATION_API_KEY: ${VALIDATION_API_KEY:-local-dev-change-me}
+      MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-500}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped

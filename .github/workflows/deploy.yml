@@ -1,0 +1,88 @@
+name: Deploy to Azure Container Apps
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  id-token: write # Required for GitHub OIDC -> Entra ID token exchange
+  contents: read
+
+env:
+  IMAGE_REPO: boston-validator
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Lint with ruff
+        run: ruff check .
+
+      - name: Run tests
+        run: pytest
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Log in to Azure via Entra ID OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push immutable SHA-tagged image to ACR
+        run: |
+          az acr login --name "${{ vars.ACR_NAME }}"
+          IMAGE="${{ vars.ACR_LOGIN_SERVER }}/${{ env.IMAGE_REPO }}:${{ github.sha }}"
+          docker build -t "${IMAGE}" .
+          docker push "${IMAGE}"
+          echo "IMAGE=${IMAGE}" >> "${GITHUB_ENV}"
+
+      - name: Deploy new Container App revision
+        run: |
+          SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-7)"
+          az containerapp update \
+            --name "${{ vars.ACA_NAME }}" \
+            --resource-group "${{ vars.RESOURCE_GROUP }}" \
+            --image "${IMAGE}" \
+            --set-env-vars "APP_VERSION=${SHORT_SHA}"
+
+      - name: Smoke test readiness probe
+        run: |
+          FQDN="$(az containerapp show \
+            --name "${{ vars.ACA_NAME }}" \
+            --resource-group "${{ vars.RESOURCE_GROUP }}" \
+            --query properties.configuration.ingress.fqdn -o tsv)"
+          echo "Checking https://${FQDN}/health/ready ..."
+          for i in $(seq 1 12); do
+            if curl -fsS "https://${FQDN}/health/ready"; then
+              echo ""
+              echo "Deployment healthy!"
+              exit 0
+            fi
+            echo "Attempt ${i}/12 failed; waiting 5s..."
+            sleep 5
+          done
+          echo "Readiness probe failed after deployment." >&2
+          exit 1
